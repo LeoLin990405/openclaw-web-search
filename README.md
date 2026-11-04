@@ -1,160 +1,275 @@
+<div align="center">
+
+<img src="docs/assets/banner.svg" alt="openclaw-web-search banner" width="100%">
+
 # openclaw-web-search
 
-> An [OpenClaw](https://docs.openclaw.ai/) skill that gives agents **web search + web fetch** — using only open-source, no-paid-key backends.
-> 一个 [OpenClaw](https://docs.openclaw.ai/) 技能，给 agent 提供**联网搜索 + 网页抓取**能力——全部使用开源、免付费-key 的后端。
+**An OpenClaw skill that gives agents web search and page fetch, with no paid API key.**
 
-[![tests](https://github.com/LeoLin990405/openclaw-web-search/actions/workflows/tests.yml/badge.svg)](https://github.com/LeoLin990405/openclaw-web-search/actions/workflows/tests.yml)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.7.0-green.svg)](https://github.com/LeoLin990405/openclaw-web-search/releases)
-[![Python](https://img.shields.io/badge/python-3.10+-3776AB?logo=python&logoColor=white)](scripts/web_search.py)
+Search returns links · fetch reads the page · clean Markdown or JSON · provenance envelopes · exit codes as control flow
 
----
+[**简体中文**](README.zh-CN.md) · **English**
 
-## 目录 · Contents
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
+<a href="scripts/web_search.py"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+"></a>
+<a href=".github/workflows/tests.yml"><img src="https://github.com/LeoLin990405/openclaw-web-search/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+<a href="https://github.com/LeoLin990405/openclaw-web-search/releases"><img src="https://img.shields.io/badge/version-1.7.0-22D3EE?style=flat-square" alt="Version 1.7.0"></a>
 
-- [What it does · 功能](#what-it-does--功能)
-- [Install · 安装](#install--安装)
-- [Usage · 用法](#usage--用法)
-- [Options · 选项](#options--选项)
-- [Exit codes · 退出码](#exit-codes--退出码)
-- [Behavior notes · 行为说明](#behavior-notes--行为说明)
-- [Project structure · 项目结构](#project-structure--项目结构)
-- [Tests · 测试](#tests--测试)
-- [License · 许可证](#license--许可证)
+</div>
 
----
+> [!NOTE]
+> **Current state.** This repository is a skill package: two standalone CLI scripts, an agent-facing
+> manifest ([`SKILL.md`](SKILL.md)), backend setup notes, and a network-free test suite. There is no
+> service, daemon, database, or model component.
 
-## What it does · 功能
+## ✨ Features
 
-| Script · 脚本 | Does · 作用 | Backend (auto-installed via `uv`) · 后端（`uv` 自动装） |
-|---|---|---|
-| `scripts/web_search.py` | Search the web → results list · 搜索 → 结果列表 | [`ddgs`](https://github.com/deedy5/ddgs) (DuckDuckGo) or self-hosted [SearXNG](https://github.com/searxng/searxng) |
-| `scripts/web_fetch.py` | Read a URL → clean Markdown / JSON · 抓 URL → 干净 Markdown / JSON | [`trafilatura`](https://github.com/adbar/trafilatura) |
+- **Two scripts, one loop.** `web_search.py` returns titles, URLs, and snippets; `web_fetch.py` reads
+  the page behind one of those links.
+- **No paid API key.** Both search backends and the extraction path are open-source; nothing requires
+  a signup, a token, or a billing account.
+- **Backend auto-selection.** With `SEARXNG_URL` set the search uses your SearXNG instance; without
+  it, the DuckDuckGo path via [`ddgs`](https://github.com/deedy5/ddgs).
+- **Standard-library SearXNG client.** That backend issues a plain `GET /search?format=json` with
+  `urllib`, so it runs on Python 3.10+ with no third-party packages installed.
+- **Zero-config fallback.** The DuckDuckGo path needs no URL, key, or setup file.
+- **Provenance envelopes.** `--format json` and `--json` wrap the payload with backend, status,
+  `final_url`, `elapsed_ms`, and character counts.
+- **Readable by default.** Search output is a numbered Markdown list; fetch output is main-content
+  Markdown with links preserved.
+- **Encoding handling.** Charset comes from the header, then UTF-8, GBK, and latin-1 fallbacks;
+  `gzip`/`deflate` bodies are decompressed; non-ASCII URLs are percent-encoded.
+- **Binary guard.** PDFs, images, archives, audio, and video are rejected with exit `2` and a message
+  naming the content type, instead of emitting mojibake.
+- **Retry on transient failures.** `429`/`5xx`/network errors are retried with linear backoff, and
+  `--retries 0` turns that off.
+- **Exit codes as decisions.** `0` success, `2` usage, `3` empty, `4` backend or network error.
+- **Deterministic tests.** 60 assertions run against a local mock server with no external network.
 
-Typical loop: **search** for authoritative links → **fetch** the link to get the actual content/values (weather, quotes, latest data) that search snippets don't contain.
+## 🧠 Architecture
 
-典型闭环：先用 **search** 拿到权威链接 → 再用 **fetch** 读该链接，拿到搜索摘要给不了的确切内容/数值（天气、行情、最新数据）。
+```mermaid
+flowchart LR
+    subgraph agent["OpenClaw agent"]
+        Task["Task that needs live data"]
+    end
 
----
+    subgraph skill["web-search skill"]
+        Search["web_search.py<br/>query to results"]
+        Fetch["web_fetch.py<br/>URL to content"]
+    end
 
-## Install · 安装
+    subgraph backends["Backends, no paid key"]
+        Searxng[("Self-hosted SearXNG<br/>JSON API")]
+        DDG[("DuckDuckGo<br/>via ddgs")]
+        Web[("Any http(s) URL")]
+    end
 
-```bash
+    subgraph output["Output for the agent"]
+        MD["Numbered Markdown list"]
+        SearchEnv["Search envelope"]
+        Content["Clean Markdown / text / JSON"]
+        FetchEnv["Fetch envelope"]
+    end
+
+    Task -->|query| Search
+    Search -->|SEARXNG_URL set| Searxng
+    Search -->|fallback| DDG
+    Search --> MD
+    Search --> SearchEnv
+    Task -->|"URL from results"| Fetch
+    Fetch --> Web
+    Fetch --> Content
+    Fetch --> FetchEnv
+```
+
+The two scripts do not share a package or an entry point. Each is a single file with
+[PEP 723](https://peps.python.org/pep-0723/) inline dependency metadata in its shebang block, so
+`uv run` resolves and installs its dependency on first use. HTTP for the SearXNG backend and for all
+fetching goes through `urllib` from the standard library; `ddgs` and `trafilatura` are imported
+lazily inside the code path that needs them, which is why the SearXNG backend works with nothing
+installed. [`tests/mock_server.py`](tests/mock_server.py) is a `http.server` instance with fixed
+routes, and [`tests/run_tests.sh`](tests/run_tests.sh) drives the real CLIs against it.
+
+## 🚀 Quick start
+
+**Requirements:** [`uv`](https://github.com/astral-sh/uv) on `PATH`. Alternatively Python 3.10+ with
+`pip install ddgs trafilatura` and plain `python3`. Network access is needed to reach the search
+backend and the target URL; the test suite needs none.
+
+Clone it into the skills directory:
+
+```sh
 git clone https://github.com/LeoLin990405/openclaw-web-search ~/.openclaw/skills/web-search
 ```
 
-Requires [`uv`](https://github.com/astral-sh/uv) (scripts auto-install their Python deps). Plain `python3 ≥ 3.10` also works after `pip install ddgs trafilatura`.
+Run the pair — search first, then read the link that looks authoritative:
 
-需要 [`uv`](https://github.com/astral-sh/uv)（脚本会自动安装 Python 依赖）。也可用纯 `python3 ≥ 3.10`，先 `pip install ddgs trafilatura` 即可。
-
----
-
-## Usage · 用法
-
-```bash
+```sh
 S=~/.openclaw/skills/web-search/scripts
 
-# search (DuckDuckGo, no setup) · 搜索（DuckDuckGo，零配置）
-uv run $S/web_search.py "your query" -n 5
-uv run $S/web_search.py "breaking news" --recent d --region us-en --format json
+uv run "$S/web_search.py" "your query" -n 5
+uv run "$S/web_fetch.py" "https://example.com/article"
+```
 
-# search via self-hosted SearXNG (no rate limit, offline-capable) · 走自托管 SearXNG（无量限、可离线）
+Programmatic consumption, with provenance metadata attached to each call:
+
+```sh
+uv run "$S/web_search.py" "breaking news" --recent d --region us-en --format json
+uv run "$S/web_fetch.py" "https://arxiv.org/abs/1706.03762" --json
+```
+
+Point the search at a self-hosted SearXNG instance when you have one:
+
+```sh
 export SEARXNG_URL="http://localhost:8080"
-uv run $S/web_search.py "your query"
-
-# fetch as Markdown / data API as JSON / with provenance · 抓正文 / 接口 JSON / 带溯源
-uv run $S/web_fetch.py "https://example.com/article"
-uv run $S/web_fetch.py "https://d1.weather.com.cn/sk_2d/101020100.html" -H "Referer: http://www.weather.com.cn/"
-uv run $S/web_fetch.py "https://arxiv.org/abs/1706.03762" --json
+uv run "$S/web_search.py" "your query"        # now served by SearXNG
 ```
 
-Both `--format json` (search) and `--json` (fetch) return a provenance envelope: the payload plus metadata (`elapsed_ms`, backend/status/final_url, …).
+A five-minute `docker compose` recipe, including the `formats: [html, json]` setting the instance
+must enable, is in [`references/backends.md`](references/backends.md).
 
-两个脚本的 `--format json`（search）与 `--json`（fetch）都返回带溯源的**信封**：正文数据 + 元数据（`elapsed_ms`、后端/状态码/最终 URL 等）。
+## 🤖 OpenClaw integration
 
----
+This is a skill for [OpenClaw](https://docs.openclaw.ai/), and it is discovered from its directory.
+`SKILL.md` carries the frontmatter OpenClaw reads: skill name, version, required binaries, help
+command, and the optional environment variables.
 
-## Options · 选项
-
-### `web_search.py`
-
-| Option · 选项 | Default · 默认 | Meaning · 说明 |
-|---|---|---|
-| `-n, --num` | `5` | max results (1–50) · 最大结果数 |
-| `--format md\|json` | `md` | `json` = envelope `{query, backend, count, elapsed_ms, results}` · 信封 |
-| `--backend auto\|searxng\|ddg` | `auto` | `auto` = SearXNG if `SEARXNG_URL` set, else DuckDuckGo · 有 URL 走 SearXNG 否则 DDG |
-| `--recent d\|w\|m\|y` | — | only last day/week/month/year · 只要最近一天/周/月/年 |
-| `--region` | `wt-wt` | ddg region, e.g. `us-en`, `cn-zh`, `jp-jp` · ddg 地域 |
-| `--safesearch on\|moderate\|off` | `moderate` | ddg safe-search level · 安全搜索级别 |
-| `--timeout` / `--retries` | `15` / `2` | timeout (s) / retries on 429/5xx/network · 超时 / 重试 |
-
-### `web_fetch.py`
-
-| Option · 选项 | Default · 默认 | Meaning · 说明 |
-|---|---|---|
-| `--format md\|text` | `md` | HTML → Markdown (keeps links) or plain text · Markdown（保留链接）或纯文本 |
-| `--json` | off | envelope `{url, final_url, status, content_type, kind, chars, truncated, elapsed_ms, content}` · 信封 |
-| `-H, --header` | — | extra request header, repeatable (Referer / Authorization / Cookie) · 自定义请求头，可重复 |
-| `--max-chars` | `0` | truncate output (`0` = no limit) · 截断输出（`0` 不限） |
-| `--timeout` / `--retries` | `20` / `2` | timeout (s) / retries on 429/5xx/network · 超时 / 重试 |
-
-**Environment (SearXNG) · 环境变量:** `SEARXNG_URL`, `SEARXNG_LANGUAGE`, `SEARXNG_CATEGORIES`.
-
----
-
-## Exit codes · 退出码
-
-| Code · 码 | Meaning · 含义 |
+| Field | Value |
 |---|---|
-| `0` | success · 成功 |
-| `2` | usage error / unsupported (binary, bad header/scheme) · 用法错误 / 不支持（二进制、坏头/scheme） |
-| `3` | no results / empty content · 无结果 / 空内容 |
-| `4` | backend or network error (timeout, unreachable, dep missing) · 后端或网络错误 |
+| `name` | `web-search` |
+| `version` | `1.7.0` |
+| `requires.bins` | `uv` |
+| `cliHelp` | `uv run scripts/web_search.py --help` |
+| `env` | `SEARXNG_URL`, `SEARXNG_LANGUAGE`, `SEARXNG_CATEGORIES` — all optional |
 
----
+The manifest's description enumerates the cases it is meant for: real-time lookups, current events,
+weather, quotes and market data, recent docs, fact-checking, and reading a page before generating an
+answer. Both files state the same loop: search to find the authoritative link, then fetch that link
+to get the exact values a snippet omits.
 
-## Behavior notes · 行为说明
+> [!TIP]
+> With no `SEARXNG_URL` you are on DuckDuckGo's shared rate limits. A long-running agent that
+> searches often should run its own SearXNG instance — same scripts, no code change, just the
+> environment variable.
 
-- **Encoding · 编码** — charset auto-detected (header → `<meta>` → UTF-8 → GBK → latin-1); `gzip`/`deflate` auto-decompressed; non-ASCII URLs percent-encoded (IRI→URI). · 自动探测编码、解压 gzip/deflate、非 ASCII URL 自动编码。
-- **Binary content · 二进制内容** — PDF/images/archives/media are rejected cleanly (exit 2) — no mojibake; use a dedicated parser. · 二进制内容干净报错（退出 2），不吐乱码；请交给对应解析器。
-- **Scope · 适用范围** — `web_fetch` targets article/content pages and data APIs. Homepages and JS-heavy SPAs may extract sparsely — fetch their backing JSON API, or use a browser tool. · 面向文章页/内容页/数据接口；首页与重 JS 的 SPA 抽取稀疏，改打其 JSON 接口或用浏览器工具。
+## 🗂️ Usage
 
----
+| Task | Command |
+|---|---|
+| Plain search, 5 results | `uv run "$S/web_search.py" "query"` |
+| More or fewer results | `uv run "$S/web_search.py" "query" -n 8` |
+| Only recent results | `uv run "$S/web_search.py" "query" --recent d` |
+| Regional results | `uv run "$S/web_search.py" "query" --region jp-jp` |
+| Force a backend | `uv run "$S/web_search.py" "query" --backend ddg` |
+| Read an article | `uv run "$S/web_fetch.py" "https://example.com/article"` |
+| Read a data API | `uv run "$S/web_fetch.py" "https://api.example.com/data.json"` |
+| Send a `Referer` past a hotlink gate | `uv run "$S/web_fetch.py" "URL" -H "Referer: http://example.com/"` |
+| Cap long output | `uv run "$S/web_fetch.py" "URL" --max-chars 8000` |
 
-## Project structure · 项目结构
+Both scripts accept `--timeout` and `--retries`. `web_search.py` defaults to a 15-second timeout
+and `web_fetch.py` to 20 seconds. Full flag tables, matrix of accepted values, and envelope field
+definitions: [`docs/reference.md`](docs/reference.md).
 
+> [!WARNING]
+> `web_fetch.py` reads article pages, content pages, and data APIs. Site homepages and JavaScript-heavy
+> SPAs can extract sparsely, because there is no browser engine here — request the backing JSON API
+> instead, or use a browser tool. PDFs and other binary payloads are rejected by design.
+
+## 📊 Output contracts & exit codes
+
+| Code | Meaning | What to do next |
+|---|---|---|
+| `0` | Results or content returned. | Use it. |
+| `2` | Usage error or unsupported input: empty query, `-n` outside `1`–`50`, malformed header, non-http(s) scheme, binary content. | Fix the call; the same input will fail again. |
+| `3` | Nothing to return: no search results, empty body, `204 No Content`. | Rephrase the query or pick another URL. |
+| `4` | Backend or network error: timeout, unreachable host, HTTP error status, missing dependency. | Check `SEARXNG_URL`, connectivity, or install the dependency. |
+
+The JSON envelopes are symmetric between the two scripts:
+
+| Envelope | Keys |
+|---|---|
+| `web_search.py --format json` | `query`, `backend`, `recent`, `count`, `elapsed_ms`, `results[{title,url,content}]` |
+| `web_fetch.py --json` | `url`, `final_url`, `status`, `content_type`, `kind`, `chars`, `truncated`, `elapsed_ms`, `content` |
+
+Results are normalized to `{title, url, content}` on both search backends. `content` may be empty for
+individual results; `title` and `url` are always present.
+
+## 📁 Repository layout
+
+| Path | Contents |
+|---|---|
+| [`SKILL.md`](SKILL.md) | Agent-facing manifest: description, required binaries, env vars, usage |
+| [`scripts/web_search.py`](scripts/web_search.py) | Search CLI: DuckDuckGo and SearXNG backends, Markdown and JSON output |
+| [`scripts/web_fetch.py`](scripts/web_fetch.py) | Fetch CLI: decoding, decompression, JSON detection, trafilatura extraction, truncation |
+| [`references/backends.md`](references/backends.md) | Backend selection, SearXNG JSON setup, docker-compose, output schema |
+| [`tests/run_tests.sh`](tests/run_tests.sh) | 60-assertion suite driving the real CLIs against the mock server |
+| [`tests/mock_server.py`](tests/mock_server.py) | Deterministic `http.server` with fixed routes and failure simulation |
+| [`docs/reference.md`](docs/reference.md) | Full CLI reference, envelopes, content handling, retry and test coverage |
+| [`.github/workflows/tests.yml`](.github/workflows/tests.yml) | CI: byte-compile the scripts, then run the suite |
+| [`LICENSE`](LICENSE) | MIT license text |
+
+## 🛠️ Development
+
+```sh
+bash tests/run_tests.sh      # mock server on 127.0.0.1:8977; prints PASS/FAIL, non-zero exit on failure
+python3 -m py_compile scripts/web_search.py scripts/web_fetch.py tests/mock_server.py
 ```
-openclaw-web-search/
-├── SKILL.md                    # agent-facing guide · agent 使用指南
-├── scripts/
-│   ├── web_search.py           # search → results · 搜索
-│   └── web_fetch.py            # fetch URL → Markdown/JSON · 抓取
-├── references/
-│   └── backends.md             # SearXNG setup + docker-compose · 后端部署
-├── tests/
-│   ├── run_tests.sh            # 60 assertions · 断言测试套件
-│   └── mock_server.py          # deterministic mock server · 确定性 mock
-├── .github/workflows/tests.yml # CI
-└── LICENSE
-```
 
----
+The suite is self-contained: it binds `127.0.0.1:8977`, asserts on stdout, stderr, and exit codes,
+and never touches the public internet. The first `uv run` in a fresh environment still resolves
+`ddgs` and `trafilatura` from PyPI, so the very first run needs package-index access; after that,
+runs are offline.
 
-## Tests · 测试
+CI runs the same two steps on `ubuntu-latest` for every push, every pull request, and manually via
+`workflow_dispatch`.
 
-```bash
-bash tests/run_tests.sh   # 60 deterministic assertions against a local mock server, no network
-```
+## 🧭 Scope, limits & non-goals
 
-Covers backends, JSON/Markdown output & envelopes, `-n` bounds, encoding matrix (GBK/meta/UTF-8/latin-1), gzip/deflate, binary rejection, HTTP errors, redirects, timeouts, retry recovery, custom headers, non-ASCII URLs, truncation, `--recent` wiring, search→fetch integration, and concurrency. Runs in CI on every push.
+What the repository does not provide, stated plainly:
 
-覆盖：后端、JSON/Markdown 输出与信封、`-n` 边界、编码矩阵（GBK/meta/UTF-8/latin-1）、gzip/deflate、二进制拒绝、HTTP 错误、重定向、超时、重试恢复、自定义头、非 ASCII URL、截断、`--recent` 接线、search→fetch 集成、并发。每次 push 自动跑 CI。
+- **No JS rendering.** No headless browser, so client-rendered pages and interactive SPAs are out of
+  scope.
+- **No binary parsing.** PDFs, office documents, images, and archives are rejected, not converted.
+  Hand those to a dedicated parser.
+- **No caching or persistence.** Every invocation fetches live; nothing is stored between runs.
+- **No crawling.** One query in, one result list out; one URL in, one document out. There is no link
+  following, sitemap walking, or pagination loop.
+- **No authentication flow.** Cookies and `Authorization` can be passed through `-H`, but the scripts
+  do not log in, refresh tokens, or store credentials.
+- **No search-quality claims.** Result ranking is whatever the backend returns; this repository does
+  not re-rank, filter, or evaluate it.
+- **Rate limits are the backend's.** The DuckDuckGo path is subject to DuckDuckGo's shared limits;
+  SearXNG limits are whatever your instance enforces.
 
-See [SKILL.md](SKILL.md) for the agent-facing guide and [references/backends.md](references/backends.md) for SearXNG setup (with a docker-compose snippet).
-详见 [SKILL.md](SKILL.md)（agent 指南）与 [references/backends.md](references/backends.md)（SearXNG 部署 + docker-compose）。
+No roadmap is published in the repository, so none is asserted here.
 
----
+## 🤝 Contributing
 
-## License · 许可证
+Issues and pull requests are welcome. Before opening a PR:
 
-MIT — see [LICENSE](LICENSE).
+1. run `bash tests/run_tests.sh` and keep it green;
+2. add assertions for new behavior to the existing suite rather than a second harness;
+3. keep tests deterministic — no live network calls, no real credentials, no personal data;
+4. keep the two scripts runnable with `uv run` and with plain `python3`.
+
+If this skill saves you a search integration, a ⭐ helps others find it.
+
+## 📄 License & attribution
+
+Released under the [MIT License](LICENSE) — Copyright (c) 2026 Leo Lin. The repository contains no
+`NOTICE` file and no vendored third-party source. It depends on
+[`ddgs`](https://github.com/deedy5/ddgs) and
+[`trafilatura`](https://github.com/adbar/trafilatura), and can talk to a self-hosted
+[SearXNG](https://github.com/searxng/searxng); each project is distributed under its own license,
+which applies to that project and not to this repository.
+
+## ⭐ Star history
+
+<div align="center">
+
+<a href="https://star-history.com/#LeoLin990405/openclaw-web-search&Date">
+  <img src="https://api.star-history.com/svg?repos=LeoLin990405/openclaw-web-search&type=Date" alt="Star history" width="640">
+</a>
+
+</div>
