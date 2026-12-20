@@ -257,7 +257,7 @@ If this skill saves you a search integration, a ⭐ helps others find it.
 
 ## 📄 License & attribution
 
-Released under the [MIT License](LICENSE) — Copyright (c) 2026 Leo Lin. The repository contains no
+Released under the [MITNC-1.0 (`LicenseRef-MITNC-1.0`)](LICENSE) — Copyright (c) 2026 Leo Lin. The repository contains no
 `NOTICE` file and no vendored third-party source. It depends on
 [`ddgs`](https://github.com/deedy5/ddgs) and
 [`trafilatura`](https://github.com/adbar/trafilatura), and can talk to a self-hosted
